@@ -135,6 +135,92 @@ def test_extend_exclude(tmpdir, capsys):
     assert err == ""
 
 
+@pytest.mark.parametrize("config_args", ((), ("--config=../setup.cfg",)))
+def test_per_file_ignores_relative_to_config(tmpdir, capsys, config_args):
+    tmpdir.join("setup.cfg").write(
+        "[flake8]\nper-file-ignores = sub/*.py:F401\n",
+    )
+    subdir = tmpdir.mkdir("sub")
+    subdir.join("t.py").write("import os\n")
+
+    with subdir.as_cwd():
+        assert cli.main([*config_args, "t.py"]) == 0
+
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("config_args", "reported"),
+    (
+        (("--append-config=extra.ini",), ("primary", "shared")),
+        (
+            (
+                "--append-config=extra.ini",
+                "--append-config=../shared/extra.ini",
+                "--append-config=unrelated.ini",
+            ),
+            ("primary", "working"),
+        ),
+        (
+            (
+                "--append-config=extra.ini",
+                "--append-config=../shared/extra.ini",
+                "--per-file-ignores=rules/*.py:F401",
+            ),
+            ("primary", "shared"),
+        ),
+    ),
+)
+@pytest.mark.parametrize(
+    ("section", "option"),
+    (("flake8", "per-file-ignores"), ("DEFAULT", "per_file_ignores")),
+)
+def test_per_file_ignores_relative_to_append_config(
+    tmpdir, capsys, config_args, reported, section, option,
+):
+    tmpdir.join("setup.cfg").write(
+        f"[DEFAULT]\n{option} = rules/*.py:E501\n"
+        "[flake8]\nselect = F\n",
+    )
+    working = tmpdir.mkdir("working")
+    shared = tmpdir.mkdir("shared")
+    for directory in (working, shared):
+        directory.join("extra.ini").write(
+            f"[{section}]\n{option} = rules/*.py:F401\n",
+        )
+    working.join("unrelated.ini").write("[flake8]\nmax-line-length = 88\n")
+
+    targets = {}
+    for name, directory in (
+        ("primary", tmpdir), ("working", working), ("shared", shared),
+    ):
+        path = directory.mkdir("rules").join("t.py")
+        path.write("import os\n")
+        targets[name] = str(path)
+
+    with working.as_cwd():
+        assert cli.main([
+            *config_args, "--format=%(path)s %(code)s", *targets.values(),
+        ]) == 1
+
+    out, err = capsys.readouterr()
+    assert set(out.splitlines()) == {f"{targets[n]} F401" for n in reported}
+    assert err == ""
+
+
+def test_per_file_ignores_cli_override_relative_to_cwd(tmpdir, capsys):
+    tmpdir.join("setup.cfg").write(
+        "[flake8]\nper-file-ignores = sub/*.py:E501\n",
+    )
+    subdir = tmpdir.mkdir("sub")
+    subdir.mkdir("nested").join("t.py").write("import os\n")
+
+    with subdir.as_cwd():
+        assert cli.main(["--per-file-ignores=nested/*.py:F401", "nested"]) == 0
+
+    assert capsys.readouterr() == ("", "")
+
+
 def test_malformed_per_file_ignores_error(tmpdir, capsys):
     """Test the error message for malformed `per-file-ignores`."""
     setup_cfg = """\

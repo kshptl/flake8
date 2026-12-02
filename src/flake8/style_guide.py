@@ -7,6 +7,7 @@ import copy
 import enum
 import functools
 import logging
+import os
 from collections.abc import Generator
 from collections.abc import Sequence
 
@@ -14,6 +15,7 @@ from flake8 import defaults
 from flake8 import statistics
 from flake8 import utils
 from flake8.formatting import base as base_formatter
+from flake8.options.config import ConfigPerFileIgnores
 from flake8.violation import Violation
 
 __all__ = ("StyleGuide",)
@@ -237,10 +239,16 @@ class StyleGuideManager:
         :returns:
             A copy of the default style guide with overridden values.
         """
-        per_file = utils.parse_files_to_codes_mapping(options.per_file_ignores)
+        value = options.per_file_ignores
+        if isinstance(value, ConfigPerFileIgnores):
+            parent = value.cfg_dir
+        else:
+            parent = os.curdir
+        per_file = utils.parse_files_to_codes_mapping(value)
         for filename, violations in per_file:
             yield self.default_style_guide.copy(
                 filename=filename, extend_ignore_with=violations,
+                filename_parent=parent,
             )
 
     def _style_guide_for(self, filename: str) -> StyleGuide:
@@ -302,6 +310,8 @@ class StyleGuide:
         stats: statistics.Statistics,
         filename: str | None = None,
         decider: DecisionEngine | None = None,
+        *,
+        filename_parent: str = os.curdir,
     ):
         """Initialize our StyleGuide.
 
@@ -313,7 +323,9 @@ class StyleGuide:
         self.decider = decider or DecisionEngine(options)
         self.filename = filename
         if self.filename:
-            self.filename = utils.normalize_path(self.filename)
+            self.filename = utils.normalize_path(
+                self.filename, filename_parent,
+            )
 
     def __repr__(self) -> str:
         """Make it easier to debug which StyleGuide we're using."""
@@ -323,6 +335,8 @@ class StyleGuide:
         self,
         filename: str | None = None,
         extend_ignore_with: Sequence[str] | None = None,
+        *,
+        filename_parent: str = os.curdir,
     ) -> StyleGuide:
         """Create a copy of this style guide with different values."""
         filename = filename or self.filename
@@ -331,6 +345,7 @@ class StyleGuide:
         options.extend_ignore.extend(extend_ignore_with or [])
         return StyleGuide(
             options, self.formatter, self.stats, filename=filename,
+            filename_parent=filename_parent,
         )
 
     @contextlib.contextmanager

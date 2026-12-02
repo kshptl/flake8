@@ -13,6 +13,20 @@ from flake8.options.manager import OptionManager
 LOG = logging.getLogger(__name__)
 
 
+class ConfigPerFileIgnores(str):
+    """Keep the config directory with the value until it is parsed."""
+
+    cfg_dir: str
+
+    def __new__(
+        cls, value: str, cfg_dir: str = os.curdir,
+    ) -> ConfigPerFileIgnores:
+        """Create a config value with the original option text."""
+        self = super().__new__(cls, value)
+        self.cfg_dir = cfg_dir
+        return self
+
+
 def _stat_key(s: str) -> tuple[int, int]:
     # same as what's used by samefile / samestat
     st = os.stat(s)
@@ -53,6 +67,33 @@ def _find_config_file(path: str) -> str | None:
     return None
 
 
+def _append_config(cfg: configparser.RawConfigParser, filename: str) -> None:
+    extra = configparser.RawConfigParser()
+    if not extra.read(filename, encoding="UTF-8"):
+        raise exceptions.ExecutionError(
+            f"The specified config file does not exist: {filename}",
+        )
+
+    # Merge defaults separately so inherited values stay in DEFAULT.
+    defaults = list(extra.defaults().items())
+    for key, _ in defaults:
+        extra.remove_option(extra.default_section, key)
+    sections = [(extra.default_section, defaults)]
+    sections.extend((s, extra.items(s)) for s in extra.sections())
+
+    cfg_dir = os.path.dirname(os.path.abspath(filename))
+    for section, items in sections:
+        if section not in cfg:
+            cfg.add_section(section)
+        for key, value in items:
+            if (
+                section in {"flake8", cfg.default_section}
+                and key in {"per-file-ignores", "per_file_ignores"}
+            ):
+                value = ConfigPerFileIgnores(value, cfg_dir)
+            cfg.set(section, key, value)
+
+
 def load_config(
     config: str | None,
     extra: list[str],
@@ -87,10 +128,7 @@ def load_config(
     # TODO: remove this and replace it with configuration modifying plugins
     # read the additional configs afterwards
     for filename in extra:
-        if not cfg.read(filename, encoding="UTF-8"):
-            raise exceptions.ExecutionError(
-                f"The specified config file does not exist: {filename}",
-            )
+        _append_config(cfg, filename)
 
     return cfg, cfg_dir
 
@@ -135,6 +173,13 @@ def parse_config(
                     )
 
         assert option.config_name is not None
+        if (
+            option.config_name == "per_file_ignores"
+            and not isinstance(final_value, ConfigPerFileIgnores)
+        ):
+            final_value = ConfigPerFileIgnores(
+                final_value, os.path.abspath(cfg_dir),
+            )
         config_dict[option.config_name] = final_value
 
     return config_dict
